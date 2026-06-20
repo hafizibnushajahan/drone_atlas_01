@@ -1,0 +1,172 @@
+import heapq
+import numpy as np
+
+
+class AStarPlanner:
+    """
+    Grid-based A* path planner with obstacle clearance.
+
+    robot_radius:
+        Physical radius of the robot.
+
+    clearance:
+        Extra safety distance from obstacles.
+
+    Total obstacle inflation = robot_radius + clearance
+    """
+
+    def __init__(self, resolution=0.5, robot_radius=0.3, clearance=0.5):
+        self.resolution = resolution
+        self.robot_radius = robot_radius
+        self.clearance = clearance
+
+    def plan(self, start, goal, world):
+        start = np.asarray(start, dtype=float)
+        goal = np.asarray(goal, dtype=float)
+
+        start_cell = self.world_to_grid(start, world)
+        goal_cell = self.world_to_grid(goal, world)
+
+        if not self.is_cell_valid(start_cell, world):
+            print("Start position is inside obstacle or outside world.")
+            return None
+
+        if not self.is_cell_valid(goal_cell, world):
+            print("Goal position is inside obstacle or outside world.")
+            return None
+
+        open_set = []
+        heapq.heappush(open_set, (0.0, start_cell))
+
+        came_from = {}
+        g_score = {start_cell: 0.0}
+        visited = set()
+
+        while open_set:
+            _, current = heapq.heappop(open_set)
+
+            if current in visited:
+                continue
+
+            visited.add(current)
+
+            if current == goal_cell:
+                path_cells = self.reconstruct_path(came_from, current)
+                return self.grid_path_to_world(path_cells, world)
+
+            for neighbor in self.get_neighbors(current):
+                if neighbor in visited:
+                    continue
+
+                if not self.is_cell_valid(neighbor, world):
+                    continue
+
+                tentative_g = g_score[current] + self.grid_distance(current, neighbor)
+
+                if neighbor not in g_score or tentative_g < g_score[neighbor]:
+                    came_from[neighbor] = current
+                    g_score[neighbor] = tentative_g
+
+                    f_score = tentative_g + self.heuristic(neighbor, goal_cell)
+                    heapq.heappush(open_set, (f_score, neighbor))
+
+        return None
+
+    def world_to_grid(self, position, world):
+        x, y = position
+
+        gx = int(round((x - world.xlim[0]) / self.resolution))
+        gy = int(round((y - world.ylim[0]) / self.resolution))
+
+        return (gx, gy)
+
+    def grid_to_world(self, cell, world):
+        gx, gy = cell
+
+        x = world.xlim[0] + gx * self.resolution
+        y = world.ylim[0] + gy * self.resolution
+
+        return np.array([x, y], dtype=float)
+
+    def is_cell_valid(self, cell, world):
+        position = self.grid_to_world(cell, world)
+        x, y = position
+
+        if x < world.xlim[0] or x > world.xlim[1]:
+            return False
+
+        if y < world.ylim[0] or y > world.ylim[1]:
+            return False
+
+        if self.is_position_in_obstacle(position, world):
+            return False
+
+        return True
+
+    def is_position_in_obstacle(self, position, world):
+        """
+        Check if position is inside an inflated obstacle.
+
+        Inflation = robot_radius + clearance
+        """
+
+        x, y = position
+
+        margin = self.robot_radius + self.clearance
+
+        for obs in world.obstacles:
+            ox, oy, width, height = obs
+
+            inflated_x_min = ox - margin
+            inflated_y_min = oy - margin
+            inflated_x_max = ox + width + margin
+            inflated_y_max = oy + height + margin
+
+            if (
+                inflated_x_min <= x <= inflated_x_max
+                and inflated_y_min <= y <= inflated_y_max
+            ):
+                return True
+
+        return False
+
+    def get_neighbors(self, cell):
+        gx, gy = cell
+
+        return [
+            (gx + 1, gy),
+            (gx - 1, gy),
+            (gx, gy + 1),
+            (gx, gy - 1),
+            (gx + 1, gy + 1),
+            (gx + 1, gy - 1),
+            (gx - 1, gy + 1),
+            (gx - 1, gy - 1),
+        ]
+
+    def grid_distance(self, cell_a, cell_b):
+        ax, ay = cell_a
+        bx, by = cell_b
+
+        return np.hypot(ax - bx, ay - by)
+
+    def heuristic(self, cell, goal_cell):
+        return self.grid_distance(cell, goal_cell)
+
+    def reconstruct_path(self, came_from, current):
+        path = [current]
+
+        while current in came_from:
+            current = came_from[current]
+            path.append(current)
+
+        path.reverse()
+        return path
+
+    def grid_path_to_world(self, path_cells, world):
+        path = [
+            self.grid_to_world(cell, world)
+            for cell in path_cells
+        ]
+
+        return np.array(path)

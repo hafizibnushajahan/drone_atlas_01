@@ -1,0 +1,80 @@
+import numpy as np
+
+
+class ObstacleDetector:
+    """
+    Converts raw LiDAR distances into simple obstacle awareness.
+
+    It answers:
+    - Is there danger in front?
+    - How close are obstacles in each direction?
+    - Which direction is safest?
+    """
+
+    def __init__(self, danger_distance=1.5):
+        self.danger_distance = danger_distance
+
+    def analyze(self, lidar_distances, lidar_angles):
+        lidar_distances = np.asarray(lidar_distances)
+        lidar_angles = np.asarray(lidar_angles)
+
+        # Convert angles to degrees: 0 = front/right direction in our world
+        angles_deg = np.degrees(lidar_angles) % 360
+
+        sectors = {
+            "front": self._sector_min_distance(lidar_distances, angles_deg, 330, 30),
+            "left": self._sector_min_distance(lidar_distances, angles_deg, 60, 120),
+            "right": self._sector_min_distance(lidar_distances, angles_deg, 240, 300),
+            "back": self._sector_min_distance(lidar_distances, angles_deg, 150, 210),
+        }
+
+        danger = {
+            direction: distance < self.danger_distance
+            for direction, distance in sectors.items()
+        }
+
+        danger_level = {
+            direction: self._danger_score(distance)
+            for direction, distance in sectors.items()
+        }
+
+        safest_direction = max(sectors, key=sectors.get)
+
+        return {
+            "sector_distances": sectors,
+            "danger": danger,
+            "danger_level": danger_level,
+            "safest_direction": safest_direction,
+        }
+
+    def _sector_min_distance(self, distances, angles_deg, start_deg, end_deg):
+        """
+        Returns minimum LiDAR distance inside an angular sector.
+        Handles wrap-around sectors like 330° to 30°.
+        """
+
+        if start_deg <= end_deg:
+            mask = (angles_deg >= start_deg) & (angles_deg <= end_deg)
+        else:
+            mask = (angles_deg >= start_deg) | (angles_deg <= end_deg)
+
+        sector_values = distances[mask]
+
+        if len(sector_values) == 0:
+            return np.inf
+
+        return np.min(sector_values)
+
+    def _danger_score(self, distance):
+        """
+        Convert distance into danger score between 0 and 1.
+        0 = safe
+        1 = very dangerous
+        """
+
+        if distance >= self.danger_distance:
+            return 0.0
+
+        score = 1.0 - (distance / self.danger_distance)
+
+        return float(np.clip(score, 0.0, 1.0))

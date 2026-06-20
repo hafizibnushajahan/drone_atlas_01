@@ -1,0 +1,308 @@
+import numpy as np
+
+from Physics_world import PointRobot
+from World import World
+from Visualize import animate_trajectory
+
+from Sensors.GPS import GPS
+from Sensors.IMU import IMU
+from Sensors.Compass import Compass
+from Sensors.Lidar import Lidar
+
+from Estimation.KalmanFilter import KalmanFilter2D
+from Perception.ObstacleDetector import ObstacleDetector
+from Planning.AStarPlanner import AStarPlanner
+from Planning.MPCController import MPCController
+from Learning.LearnedPhysics import LearnedPhysics
+
+
+def angle_error(a, b):
+    return np.arctan2(np.sin(a - b), np.cos(a - b))
+
+
+dt = 0.05
+steps = 800
+
+robot = PointRobot(state=[0.0, 0.0, 0.0, 0.0])
+
+learned_physics = LearnedPhysics()
+
+controller = MPCController(
+    learned_physics=learned_physics,
+    max_force=6.0,
+    horizon=10,
+    num_candidates=40,
+    goal_weight=10.0,
+    obstacle_weight=1000.0,
+    effort_weight=0.05,
+    speed_weight=0.1,
+    random_seed=42
+)
+
+gps = GPS(
+    noise_std=0.3,
+    random_seed=42
+)
+
+imu = IMU(
+    noise_std=0.05,
+    random_seed=42
+)
+
+compass = Compass(
+    noise_std=0.02,
+    random_seed=42
+)
+
+kf = KalmanFilter2D(
+    dt=dt,
+    process_noise=0.1,
+    measurement_noise=gps.noise_std,
+    heading_noise=compass.noise_std
+)
+
+lidar = Lidar(
+    max_range=6.0,
+    num_rays=36,
+    step_size=0.05
+)
+
+detector = ObstacleDetector(
+    danger_distance=2.5
+)
+
+world = World(
+    goal=[10.0, 8.0],
+    wind=[0.0, 0.0],
+
+    obstacles=[
+        [4.0, 2.5, 2.0, 3.0],
+    ],
+
+    dynamic_obstacles=[
+        [7.0, 6.0, 2.0, 2.0, -0.04, 0.0],
+    ],
+
+    xlim=(-2, 15),
+    ylim=(-2, 15)
+)
+
+planner = AStarPlanner(
+    resolution=0.5,
+    robot_radius=0.3
+)
+
+path = planner.plan(
+    start=robot.state[:2],
+    goal=world.goal,
+    world=world
+)
+
+if path is None:
+    raise RuntimeError("A* failed to find a path")
+
+print("A* path found.")
+print("Number of waypoints:", len(path))
+
+current_waypoint_index = 0
+waypoint_tolerance = 1.0
+rollout_horizon = 10
+
+trajectory = []
+gps_trajectory = []
+estimated_trajectory = []
+lidar_hit_history = []
+obstacle_info_history = []
+force_history = []
+obstacle_history = []
+waypoint_history = []
+rollout_history = []
+
+imu_history = []
+compass_history = []
+estimated_heading_history = []
+true_heading_history = []
+
+collision_index = None
+
+for step in range(steps):
+
+    world.update(dt)
+
+    true_state = robot.state
+    true_position = true_state[:2]
+    true_velocity = true_state[2:]
+
+    imu_acceleration = imu.measure(
+        velocity=true_velocity,
+        dt=dt
+    )
+
+    compass_heading = compass.measure(
+        velocity=true_velocity
+    )
+
+    gps_position = gps.measure(true_position)
+
+    estimated_state = kf.step(
+        gps_measurement=gps_position,
+        acceleration=imu_acceleration,
+        heading_measurement=compass_heading
+    )
+
+    estimated_position = estimated_state[:2]
+    estimated_heading = estimated_state[4]
+
+    if np.linalg.norm(true_velocity) > 1e-6:
+        true_heading = np.arctan2(true_velocity[1], true_velocity[0])
+    else:
+        true_heading = 0.0
+
+    while current_waypoint_index < len(path) - 1:
+        current_waypoint = path[current_waypoint_index]
+        distance_to_waypoint = np.linalg.norm(current_waypoint - estimated_position)
+
+        if distance_to_waypoint < waypoint_tolerance:
+            current_waypoint_index += 1
+        else:
+            break
+
+    current_goal = path[current_waypoint_index]
+
+    lidar_distances, lidar_hit_points = lidar.scan(
+        robot_position=estimated_position,
+        world=world
+    )
+
+    obstacle_info = detector.analyze(
+        lidar_distances=lidar_distances,
+        lidar_angles=lidar.angles
+    )
+
+    force = controller.compute_force(
+        state=estimated_state,
+        goal=current_goal,
+        world=world
+    )
+
+    learned_rollout = learned_physics.rollout_constant_force(
+        initial_state=estimated_state[:4],
+        force=force,
+        horizon=rollout_horizon
+    )
+
+    new_state = robot.step(
+        force=force,
+        dt=dt,
+        wind=world.wind
+    )
+
+    if step % 20 == 0:
+        print("Step:", step)
+        print("Current waypoint index:", current_waypoint_index)
+        print("Current waypoint:", current_goal)
+        print("Sector distances:", obstacle_info["sector_distances"])
+        print("Danger:", obstacle_info["danger"])
+        print("Danger level:", obstacle_info["danger_level"])
+        print("Safest direction:", obstacle_info["safest_direction"])
+        print("Force:", force)
+        print("Compass heading:", compass_heading)
+        print("Estimated heading:", estimated_heading)
+        print("Dynamic obstacles:", world.dynamic_obstacles)
+        print()
+
+    trajectory.append(new_state.copy())
+    gps_trajectory.append(gps_position.copy())
+    estimated_trajectory.append(estimated_state.copy())
+    lidar_hit_history.append(lidar_hit_points.copy())
+    obstacle_info_history.append(obstacle_info)
+    force_history.append(force.copy())
+    obstacle_history.append([obs.copy() for obs in world.obstacles])
+    waypoint_history.append(current_goal.copy())
+    rollout_history.append(learned_rollout.copy())
+
+    imu_history.append(imu_acceleration.copy())
+    compass_history.append(compass_heading)
+    estimated_heading_history.append(estimated_heading)
+    true_heading_history.append(true_heading)
+
+    position = new_state[:2]
+    velocity = new_state[2:]
+
+    if world.check_collision(position):
+        print("Collision detected at step:", step)
+        collision_index = step
+        break
+
+    if np.linalg.norm(world.goal - position) < 0.2 and np.linalg.norm(velocity) < 0.2:
+        print("Goal reached at step:", step)
+        break
+
+
+trajectory = np.array(trajectory)
+gps_trajectory = np.array(gps_trajectory)
+estimated_trajectory = np.array(estimated_trajectory)
+lidar_hit_history = np.array(lidar_hit_history)
+force_history = np.array(force_history)
+waypoint_history = np.array(waypoint_history)
+
+imu_history = np.array(imu_history)
+compass_history = np.array(compass_history)
+estimated_heading_history = np.array(estimated_heading_history)
+true_heading_history = np.array(true_heading_history)
+
+gps_error = np.linalg.norm(
+    gps_trajectory - trajectory[:, :2],
+    axis=1
+)
+
+kalman_error = np.linalg.norm(
+    estimated_trajectory[:, :2] - trajectory[:, :2],
+    axis=1
+)
+
+compass_error = np.abs(
+    angle_error(compass_history, true_heading_history)
+)
+
+heading_error = np.abs(
+    angle_error(estimated_heading_history, true_heading_history)
+)
+
+print("Average GPS error:", np.mean(gps_error))
+print("Average Kalman error:", np.mean(kalman_error))
+print("Average compass heading error:", np.mean(compass_error))
+print("Average estimated heading error:", np.mean(heading_error))
+
+final_position = trajectory[-1, :2]
+final_velocity = trajectory[-1, 2:]
+final_estimated_position = estimated_trajectory[-1, :2]
+
+print("Final true position:", final_position)
+print("Final estimated position:", final_estimated_position)
+print("Final true velocity:", final_velocity)
+print("Position error:", np.linalg.norm(world.goal - final_position))
+print("Estimation error:", np.linalg.norm(final_position - final_estimated_position))
+print("Speed:", np.linalg.norm(final_velocity))
+print("Final compass heading:", compass_history[-1])
+print("Final estimated heading:", estimated_heading_history[-1])
+print("Final true heading:", true_heading_history[-1])
+print("GPS noise std:", gps.noise_std)
+print("IMU noise std:", imu.noise_std)
+print("Compass noise std:", compass.noise_std)
+print("MPC rollout horizon:", rollout_horizon)
+print("Collision index:", collision_index)
+
+animate_trajectory(
+    trajectory=trajectory,
+    gps_trajectory=gps_trajectory,
+    estimated_trajectory=estimated_trajectory,
+    lidar_hit_history=lidar_hit_history,
+    obstacle_history=obstacle_history,
+    planned_path=path,
+    waypoint_history=waypoint_history,
+    rollout_history=rollout_history,
+    world=world,
+    collision_index=collision_index,
+    interval=50
+)

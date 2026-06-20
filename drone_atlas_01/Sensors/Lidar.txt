@@ -1,0 +1,78 @@
+import numpy as np
+
+
+class Lidar:
+    """
+    Simple 2D LiDAR sensor using ray casting.
+
+    It sends rays around the robot and returns the distance
+    to the nearest obstacle along each ray.
+    """
+
+    def __init__(self, max_range=10.0, num_rays=36, step_size=0.05):
+        self.max_range = max_range
+        self.num_rays = num_rays
+        self.step_size = step_size
+
+        # Angles from 0 to 2π
+        self.angles = np.linspace(0, 2 * np.pi, num_rays, endpoint=False)
+
+    def scan(self, robot_position, world):
+        """
+        robot_position: [x, y]
+        world: World object containing obstacles
+
+        Returns:
+            distances: distance measured by each LiDAR ray
+            hit_points: x,y points where rays hit obstacle or max range
+        """
+
+        robot_position = np.asarray(robot_position, dtype=float)
+
+        distances = []
+        hit_points = []
+
+        for angle in self.angles:
+            distance, hit_point = self.cast_ray(robot_position, angle, world)
+            distances.append(distance)
+            hit_points.append(hit_point)
+
+        return np.array(distances), np.array(hit_points)
+
+    def cast_ray(self, origin, angle, world):
+        """
+        Cast one ray from origin at a given angle.
+        """
+
+        direction = np.array([
+            np.cos(angle),
+            np.sin(angle)
+        ])
+
+        r = 0.0
+
+        while r <= self.max_range:
+            point = origin + r * direction
+
+            if self.point_inside_obstacle(point, world):
+                return r, point
+
+            r += self.step_size
+
+        end_point = origin + self.max_range * direction
+        return self.max_range, end_point
+
+    def point_inside_obstacle(self, point, world):
+        """
+        Check whether a point lies inside any rectangular obstacle.
+        """
+
+        x, y = point
+
+        for obs in world.obstacles:
+            ox, oy, width, height = obs
+
+            if ox <= x <= ox + width and oy <= y <= oy + height:
+                return True
+
+        return False

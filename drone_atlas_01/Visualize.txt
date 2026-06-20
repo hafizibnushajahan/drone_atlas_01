@@ -1,0 +1,183 @@
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
+import matplotlib.patches as patches
+
+
+def animate_trajectory(
+    trajectory,
+    world,
+    gps_trajectory=None,
+    estimated_trajectory=None,
+    lidar_hit_history=None,
+    obstacle_history=None,
+    planned_path=None,
+    waypoint_history=None,
+    rollout_history=None,
+    collision_index=None,
+    interval=50
+):
+    fig, ax = plt.subplots()
+
+    ax.set_xlim(world.xlim)
+    ax.set_ylim(world.ylim)
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+    ax.set_title("Project 7.5: PINN Rollout Visualization")
+    ax.grid(True)
+
+    ax.scatter([world.goal[0]], [world.goal[1]], marker="x", s=100, label="Goal")
+
+    if planned_path is not None and len(planned_path) > 0:
+        ax.plot(
+            planned_path[:, 0],
+            planned_path[:, 1],
+            linestyle=":",
+            marker=".",
+            markersize=4,
+            label="A* planned path"
+        )
+
+    true_line, = ax.plot([], [], label="True trajectory")
+    robot_dot, = ax.plot([], [], marker="o", markersize=8, label="True robot")
+
+    gps_points, = ax.plot([], [], linestyle="None", marker=".", markersize=4, label="GPS")
+    estimated_line, = ax.plot([], [], linestyle="--", label="Kalman estimate")
+    lidar_lines, = ax.plot([], [], linewidth=0.5, alpha=0.6, label="LiDAR rays")
+
+    waypoint_dot, = ax.plot(
+        [],
+        [],
+        marker="s",
+        markersize=7,
+        linestyle="None",
+        label="Current waypoint"
+    )
+
+    rollout_line, = ax.plot(
+        [],
+        [],
+        linestyle="-.",
+        linewidth=2,
+        label="PINN rollout prediction"
+    )
+
+    status_text = ax.text(0.02, 0.95, "", transform=ax.transAxes)
+
+    initial_obstacles = obstacle_history[0] if obstacle_history is not None else world.obstacles
+    obstacle_patches = []
+
+    for obs in initial_obstacles:
+        ox, oy, width, height = obs
+        rect = patches.Rectangle((ox, oy), width, height, alpha=0.5)
+        ax.add_patch(rect)
+        obstacle_patches.append(rect)
+
+    ax.legend()
+
+    def init():
+        true_line.set_data([], [])
+        robot_dot.set_data([], [])
+        gps_points.set_data([], [])
+        estimated_line.set_data([], [])
+        lidar_lines.set_data([], [])
+        waypoint_dot.set_data([], [])
+        rollout_line.set_data([], [])
+        status_text.set_text("")
+
+        return (
+            true_line,
+            robot_dot,
+            gps_points,
+            estimated_line,
+            lidar_lines,
+            waypoint_dot,
+            rollout_line,
+            status_text,
+            *obstacle_patches
+        )
+
+    def update(frame):
+        true_line.set_data(
+            trajectory[:frame + 1, 0],
+            trajectory[:frame + 1, 1]
+        )
+
+        robot_dot.set_data(
+            [trajectory[frame, 0]],
+            [trajectory[frame, 1]]
+        )
+
+        if gps_trajectory is not None:
+            gps_points.set_data(
+                gps_trajectory[:frame + 1, 0],
+                gps_trajectory[:frame + 1, 1]
+            )
+
+        if estimated_trajectory is not None:
+            estimated_line.set_data(
+                estimated_trajectory[:frame + 1, 0],
+                estimated_trajectory[:frame + 1, 1]
+            )
+
+        if lidar_hit_history is not None and estimated_trajectory is not None:
+            robot_x = estimated_trajectory[frame, 0]
+            robot_y = estimated_trajectory[frame, 1]
+            hit_points = lidar_hit_history[frame]
+
+            xs = []
+            ys = []
+
+            for hit in hit_points:
+                xs.extend([robot_x, hit[0], None])
+                ys.extend([robot_y, hit[1], None])
+
+            lidar_lines.set_data(xs, ys)
+
+        if waypoint_history is not None:
+            waypoint = waypoint_history[frame]
+            waypoint_dot.set_data([waypoint[0]], [waypoint[1]])
+
+        if rollout_history is not None:
+            rollout = rollout_history[frame]
+
+            rollout_line.set_data(
+                rollout[:, 0],
+                rollout[:, 1]
+            )
+
+        if obstacle_history is not None:
+            current_obstacles = obstacle_history[frame]
+
+            for patch, obs in zip(obstacle_patches, current_obstacles):
+                ox, oy, width, height = obs
+                patch.set_xy((ox, oy))
+                patch.set_width(width)
+                patch.set_height(height)
+
+        if collision_index is not None and frame >= collision_index:
+            status_text.set_text("Collision detected")
+        else:
+            status_text.set_text(f"Step: {frame}")
+
+        return (
+            true_line,
+            robot_dot,
+            gps_points,
+            estimated_line,
+            lidar_lines,
+            waypoint_dot,
+            rollout_line,
+            status_text,
+            *obstacle_patches
+        )
+
+    ani = animation.FuncAnimation(
+        fig,
+        update,
+        frames=len(trajectory),
+        init_func=init,
+        interval=interval,
+        blit=True
+    )
+
+    plt.show()

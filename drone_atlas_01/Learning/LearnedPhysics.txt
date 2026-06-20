@@ -1,0 +1,177 @@
+import os
+import torch
+import numpy as np
+
+from Learning.PINN_Dynamics import PINNDynamicsModel
+
+
+class LearnedPhysics:
+    """
+    Wrapper around the trained PINN dynamics model.
+
+    Provides:
+        - one-step prediction
+        - batch prediction
+        - multi-step rollout prediction
+
+    Input state:
+        [x, y, vx, vy]
+
+    Input force:
+        [fx, fy]
+
+    Output state:
+        [next_x, next_y, next_vx, next_vy]
+    """
+
+    def __init__(
+        self,
+        model_path=None,
+        hidden_size=64,
+        device="cpu"
+    ):
+        self.device = torch.device(device)
+
+        if model_path is None:
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            model_path = os.path.join(
+                current_dir,
+                "pinn_dynamics_model.pth"
+            )
+
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(
+                f"Trained PINN model not found at: {model_path}"
+            )
+
+        self.model = PINNDynamicsModel(
+            hidden_size=hidden_size
+        ).to(self.device)
+
+        self.model.load_state_dict(
+            torch.load(
+                model_path,
+                map_location=self.device
+            )
+        )
+
+        self.model.eval()
+
+    def predict_next_state(self, state, force):
+        """
+        Predict one next state.
+
+        state:
+            [x, y, vx, vy]
+
+        force:
+            [fx, fy]
+        """
+
+        state = np.asarray(state, dtype=np.float32)
+        force = np.asarray(force, dtype=np.float32)
+
+        input_vector = np.concatenate([state, force])
+
+        input_tensor = torch.tensor(
+            input_vector,
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(0)
+
+        with torch.no_grad():
+            prediction = self.model(input_tensor)
+
+        return prediction.cpu().numpy()[0]
+
+    def predict_batch(self, states, forces):
+        """
+        Predict next states for a batch.
+
+        states:
+            shape (N, 4)
+
+        forces:
+            shape (N, 2)
+        """
+
+        states = np.asarray(states, dtype=np.float32)
+        forces = np.asarray(forces, dtype=np.float32)
+
+        input_vectors = np.hstack([states, forces])
+
+        input_tensor = torch.tensor(
+            input_vectors,
+            dtype=torch.float32,
+            device=self.device
+        )
+
+        with torch.no_grad():
+            predictions = self.model(input_tensor)
+
+        return predictions.cpu().numpy()
+
+    def rollout(self, initial_state, force_sequence):
+        """
+        Predict multiple future states using the learned dynamics model.
+
+        initial_state:
+            [x, y, vx, vy]
+
+        force_sequence:
+            array of shape (T, 2)
+
+        Returns:
+            predicted_trajectory:
+                array of shape (T + 1, 4)
+
+                First row is initial_state.
+                Each next row is the predicted next state.
+        """
+
+        current_state = np.asarray(initial_state, dtype=np.float32)
+        force_sequence = np.asarray(force_sequence, dtype=np.float32)
+
+        trajectory = [current_state.copy()]
+
+        for force in force_sequence:
+            next_state = self.predict_next_state(
+                state=current_state,
+                force=force
+            )
+
+            trajectory.append(next_state.copy())
+            current_state = next_state
+
+        return np.array(trajectory)
+
+    def rollout_constant_force(
+        self,
+        initial_state,
+        force,
+        horizon
+    ):
+        """
+        Predict future states using the same force for multiple steps.
+
+        initial_state:
+            [x, y, vx, vy]
+
+        force:
+            [fx, fy]
+
+        horizon:
+            number of prediction steps
+        """
+
+        force = np.asarray(force, dtype=np.float32)
+
+        force_sequence = np.tile(
+            force,
+            (horizon, 1)
+        )
+
+        return self.rollout(
+            initial_state=initial_state,
+            force_sequence=force_sequence
+        )

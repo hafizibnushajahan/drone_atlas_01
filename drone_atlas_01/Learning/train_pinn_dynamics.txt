@@ -1,0 +1,145 @@
+import os
+import sys
+import numpy as np
+import torch
+
+# Allow imports from Atlas root directory
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+ATLAS_ROOT = os.path.dirname(CURRENT_DIR)
+sys.path.append(ATLAS_ROOT)
+
+from Physics_world import PointRobot
+from Learning.PINN_Dynamics import PINNDynamicsModel, PINNDynamicsTrainer
+
+
+def generate_training_data(
+    num_samples=5000,
+    dt=0.05,
+    mass=1.0,
+    max_force=6.0,
+    random_seed=42
+):
+    rng = np.random.default_rng(random_seed)
+
+    inputs = []
+    targets = []
+
+    for _ in range(num_samples):
+        state = np.array([
+            rng.uniform(-5.0, 15.0),
+            rng.uniform(-5.0, 15.0),
+            rng.uniform(-3.0, 3.0),
+            rng.uniform(-3.0, 3.0)
+        ])
+
+        force = np.array([
+            rng.uniform(-max_force, max_force),
+            rng.uniform(-max_force, max_force)
+        ])
+
+        robot = PointRobot(
+            mass=mass,
+            state=state.copy()
+        )
+
+        next_state = robot.step(
+            force=force,
+            dt=dt,
+            wind=np.array([0.0, 0.0])
+        )
+
+        input_vector = np.concatenate([state, force])
+
+        inputs.append(input_vector)
+        targets.append(next_state)
+
+    inputs = torch.tensor(
+        np.array(inputs),
+        dtype=torch.float32
+    )
+
+    targets = torch.tensor(
+        np.array(targets),
+        dtype=torch.float32
+    )
+
+    return inputs, targets
+
+
+def train():
+    dt = 0.05
+    mass = 1.0
+    epochs = 2000
+    batch_size = 256
+
+    inputs, targets = generate_training_data(
+        num_samples=5000,
+        dt=dt,
+        mass=mass,
+        max_force=6.0,
+        random_seed=42
+    )
+
+    model = PINNDynamicsModel(
+        hidden_size=64
+    )
+
+    trainer = PINNDynamicsTrainer(
+        model=model,
+        dt=dt,
+        mass=mass,
+        physics_loss_weight=1.0,
+        learning_rate=1e-3
+    )
+
+    num_samples = inputs.shape[0]
+
+    for epoch in range(epochs):
+        indices = torch.randperm(num_samples)
+
+        epoch_total_loss = 0.0
+        epoch_data_loss = 0.0
+        epoch_physics_loss = 0.0
+
+        num_batches = 0
+
+        for start_idx in range(0, num_samples, batch_size):
+            batch_indices = indices[start_idx:start_idx + batch_size]
+
+            batch_inputs = inputs[batch_indices]
+            batch_targets = targets[batch_indices]
+
+            losses = trainer.train_step(
+                batch_inputs,
+                batch_targets
+            )
+
+            epoch_total_loss += losses["total_loss"]
+            epoch_data_loss += losses["data_loss"]
+            epoch_physics_loss += losses["physics_loss"]
+            num_batches += 1
+
+        if epoch % 100 == 0:
+            print(
+                f"Epoch {epoch:04d} | "
+                f"Total Loss: {epoch_total_loss / num_batches:.8f} | "
+                f"Data Loss: {epoch_data_loss / num_batches:.8f} | "
+                f"Physics Loss: {epoch_physics_loss / num_batches:.8f}"
+            )
+
+    model_path = os.path.join(
+        CURRENT_DIR,
+        "pinn_dynamics_model.pth"
+    )
+
+    torch.save(
+        model.state_dict(),
+        model_path
+    )
+
+    print("Training complete.")
+    print("Model saved to:", model_path)
+
+
+if __name__ == "__main__":
+    train()

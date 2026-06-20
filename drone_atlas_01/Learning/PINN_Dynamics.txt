@@ -1,0 +1,157 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+
+class PINNDynamicsModel(nn.Module):
+    """
+    Physics-Informed Neural Network for 2D point-robot dynamics.
+
+    Input:
+        [x, y, vx, vy, fx, fy]
+
+    Output:
+        [next_x, next_y, next_vx, next_vy]
+
+    The model learns robot dynamics while also being penalized
+    if it violates Newtonian physics.
+    """
+
+    def __init__(self, hidden_size=64):
+        super().__init__()
+
+        self.network = nn.Sequential(
+            nn.Linear(6, hidden_size),
+            nn.Tanh(),
+            nn.Linear(hidden_size, hidden_size),
+            nn.Tanh(),
+            nn.Linear(hidden_size, hidden_size),
+            nn.Tanh(),
+            nn.Linear(hidden_size, 4)
+        )
+
+    def forward(self, x):
+        return self.network(x)
+
+
+class PINNDynamicsTrainer:
+    """
+    Trainer for the PINN dynamics model.
+    """
+
+    def __init__(
+        self,
+        model,
+        dt,
+        mass=1.0,
+        physics_loss_weight=1.0,
+        learning_rate=1e-3
+    ):
+        self.model = model
+        self.dt = dt
+        self.mass = mass
+        self.physics_loss_weight = physics_loss_weight
+
+        self.optimizer = optim.Adam(
+            self.model.parameters(),
+            lr=learning_rate
+        )
+
+        self.data_loss_fn = nn.MSELoss()
+        self.physics_loss_fn = nn.MSELoss()
+
+    def compute_physics_loss(self, inputs, predictions):
+        """
+        Physics consistency loss.
+
+        Enforces:
+
+            ax = fx / mass
+            ay = fy / mass
+
+            next_vx = vx + ax * dt
+            next_vy = vy + ay * dt
+
+            next_x = x + next_vx * dt
+            next_y = y + next_vy * dt
+        """
+
+        x = inputs[:, 0]
+        y = inputs[:, 1]
+        vx = inputs[:, 2]
+        vy = inputs[:, 3]
+        fx = inputs[:, 4]
+        fy = inputs[:, 5]
+
+        predicted_next_x = predictions[:, 0]
+        predicted_next_y = predictions[:, 1]
+        predicted_next_vx = predictions[:, 2]
+        predicted_next_vy = predictions[:, 3]
+
+        ax = fx / self.mass
+        ay = fy / self.mass
+
+        physics_next_vx = vx + ax * self.dt
+        physics_next_vy = vy + ay * self.dt
+
+        physics_next_x = x + physics_next_vx * self.dt
+        physics_next_y = y + physics_next_vy * self.dt
+
+        physics_target = torch.stack(
+            [
+                physics_next_x,
+                physics_next_y,
+                physics_next_vx,
+                physics_next_vy
+            ],
+            dim=1
+        )
+
+        physics_prediction = torch.stack(
+            [
+                predicted_next_x,
+                predicted_next_y,
+                predicted_next_vx,
+                predicted_next_vy
+            ],
+            dim=1
+        )
+
+        return self.physics_loss_fn(
+            physics_prediction,
+            physics_target
+        )
+
+    def train_step(self, inputs, targets):
+        """
+        One training step.
+        """
+
+        self.model.train()
+
+        predictions = self.model(inputs)
+
+        data_loss = self.data_loss_fn(predictions, targets)
+        physics_loss = self.compute_physics_loss(inputs, predictions)
+
+        total_loss = data_loss + self.physics_loss_weight * physics_loss
+
+        self.optimizer.zero_grad()
+        total_loss.backward()
+        self.optimizer.step()
+
+        return {
+            "total_loss": total_loss.item(),
+            "data_loss": data_loss.item(),
+            "physics_loss": physics_loss.item()
+        }
+
+    def predict(self, inputs):
+        """
+        Predict next state.
+        """
+
+        self.model.eval()
+
+        with torch.no_grad():
+            return self.model(inputs)

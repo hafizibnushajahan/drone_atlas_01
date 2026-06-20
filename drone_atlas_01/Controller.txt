@@ -1,0 +1,24 @@
+import numpy as np
+
+
+class GoalController:
+    def __init__(self, kp=2.0, kd=3.0, max_force=5.0):
+        self.kp = kp
+        self.kd = kd
+        self.max_force = max_force
+
+    def compute_force(self, state, goal):
+        x, y, vx, vy = state
+
+        position = np.array([x, y])
+        velocity = np.array([vx, vy])
+
+        error = goal - position
+
+        force = self.kp * error - self.kd * velocity
+
+        norm = np.linalg.norm(force)
+        if norm > self.max_force:
+            force = force / norm * self.max_force
+
+        return force

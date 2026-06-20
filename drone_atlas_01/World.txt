@@ -1,0 +1,63 @@
+import numpy as np
+
+
+class World:
+    def __init__(
+        self,
+        goal,
+        wind=None,
+        obstacles=None,
+        dynamic_obstacles=None,
+        xlim=(-2, 15),
+        ylim=(-2, 15)
+    ):
+        self.goal = np.array(goal, dtype=float)
+        self.wind = np.array(wind if wind is not None else [0.0, 0.0], dtype=float)
+
+        self.xlim = xlim
+        self.ylim = ylim
+
+        # Static obstacles: [x_min, y_min, width, height]
+        self.static_obstacles = obstacles if obstacles is not None else []
+
+        # Dynamic obstacles:
+        # [x_min, y_min, width, height, vx, vy]
+        self.dynamic_obstacles = dynamic_obstacles if dynamic_obstacles is not None else []
+
+        self.update_obstacles()
+
+    def update(self, dt):
+        """
+        Move dynamic obstacles forward in time.
+        """
+
+        for obs in self.dynamic_obstacles:
+            obs[0] += obs[4] * dt
+            obs[1] += obs[5] * dt
+
+        self.update_obstacles()
+
+    def update_obstacles(self):
+        """
+        Combine static and dynamic obstacles into one obstacle list.
+
+        LiDAR and collision detection use self.obstacles,
+        so they do not need to know whether obstacles are static or dynamic.
+        """
+
+        dynamic_rectangles = [
+            obs[:4] for obs in self.dynamic_obstacles
+        ]
+
+        self.obstacles = self.static_obstacles + dynamic_rectangles
+
+    def check_collision(self, position):
+        x, y = position
+
+        for obs in self.obstacles:
+            ox, oy, width, height = obs
+
+            if ox <= x <= ox + width and oy <= y <= oy + height:
+                return True
+
+        return False

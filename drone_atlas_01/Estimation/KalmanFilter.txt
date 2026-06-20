@@ -1,0 +1,153 @@
+import numpy as np
+
+
+class KalmanFilter2D:
+    """
+    2D Kalman Filter with GPS, IMU acceleration, and Compass heading.
+
+    State:
+        [x, y, vx, vy, heading]
+
+    GPS Measurement:
+        [x, y]
+
+    IMU Input:
+        [ax, ay]
+
+    Compass Measurement:
+        heading angle in radians
+    """
+
+    def __init__(
+        self,
+        dt,
+        process_noise=0.01,
+        measurement_noise=0.3,
+        heading_noise=0.02
+    ):
+        self.dt = dt
+
+        self.x = np.array([0.0, 0.0, 0.0, 0.0, 0.0])
+        self.P = np.eye(5) * 1.0
+
+        self.F = np.array([
+            [1, 0, dt, 0, 0],
+            [0, 1, 0, dt, 0],
+            [0, 0, 1, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 0, 0, 0, 1]
+        ])
+
+        self.B = np.array([
+            [0.5 * dt * dt, 0],
+            [0, 0.5 * dt * dt],
+            [dt, 0],
+            [0, dt],
+            [0, 0]
+        ])
+
+        self.H_gps = np.array([
+            [1, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0]
+        ])
+
+        self.H_compass = np.array([
+            [0, 0, 0, 0, 1]
+        ])
+
+        self.Q = np.eye(5) * process_noise
+        self.R_gps = np.eye(2) * measurement_noise**2
+        self.R_compass = np.array([[heading_noise**2]])
+
+        self.I = np.eye(5)
+
+    def predict(self, acceleration=None):
+        """
+        Predict next state using motion model and optional IMU acceleration.
+        """
+
+        if acceleration is None:
+            acceleration = np.array([0.0, 0.0])
+
+        acceleration = np.asarray(acceleration, dtype=float)
+
+        self.x = self.F @ self.x + self.B @ acceleration
+        self.x[4] = self.normalize_angle(self.x[4])
+
+        self.P = self.F @ self.P @ self.F.T + self.Q
+
+        return self.x.copy()
+
+    def update_gps(self, gps_measurement):
+        """
+        Correct position using GPS measurement.
+        """
+
+        z = np.asarray(gps_measurement, dtype=float)
+
+        y = z - self.H_gps @ self.x
+        S = self.H_gps @ self.P @ self.H_gps.T + self.R_gps
+        K = self.P @ self.H_gps.T @ np.linalg.inv(S)
+
+        self.x = self.x + K @ y
+        self.x[4] = self.normalize_angle(self.x[4])
+
+        self.P = (self.I - K @ self.H_gps) @ self.P
+
+        return self.x.copy()
+
+    def update_compass(self, heading_measurement):
+        """
+        Correct heading using compass measurement.
+        """
+
+        z = np.array([heading_measurement], dtype=float)
+
+        y = z - self.H_compass @ self.x
+        y[0] = self.normalize_angle(y[0])
+
+        S = self.H_compass @ self.P @ self.H_compass.T + self.R_compass
+        K = self.P @ self.H_compass.T @ np.linalg.inv(S)
+
+        self.x = self.x + K @ y
+        self.x[4] = self.normalize_angle(self.x[4])
+
+        self.P = (self.I - K @ self.H_compass) @ self.P
+
+        return self.x.copy()
+
+    def update(self, z):
+        """
+        Backward-compatible GPS update.
+        """
+
+        return self.update_gps(z)
+
+    def step(
+        self,
+        gps_measurement,
+        acceleration=None,
+        heading_measurement=None
+    ):
+        """
+        Full Kalman filter cycle:
+
+            predict with IMU acceleration
+            update with GPS
+            update with compass heading
+        """
+
+        self.predict(acceleration=acceleration)
+        self.update_gps(gps_measurement)
+
+        if heading_measurement is not None:
+            self.update_compass(heading_measurement)
+
+        return self.x.copy()
+
+    def normalize_angle(self, angle):
+        """
+        Normalize angle to [-pi, pi].
+        """
+
+        return (angle + np.pi) % (2 * np.pi) - np.pi

@@ -1,0 +1,58 @@
+import numpy as np
+
+
+class Compass:
+    """
+    Simulated 2D compass sensor.
+
+    Estimates robot heading from velocity direction.
+
+    Output:
+        heading angle in radians
+    """
+
+    def __init__(self, noise_std=0.02, enabled=True, random_seed=None):
+        self.noise_std = noise_std
+        self.enabled = enabled
+        self.rng = np.random.default_rng(random_seed)
+
+        self.previous_heading = 0.0
+
+    def measure(self, velocity):
+        """
+        velocity:
+            current robot velocity [vx, vy]
+
+        Returns:
+            heading angle in radians
+        """
+
+        velocity = np.asarray(velocity, dtype=float)
+
+        vx, vy = velocity
+        speed = np.linalg.norm(velocity)
+
+        if speed > 1e-6:
+            heading = np.arctan2(vy, vx)
+            self.previous_heading = heading
+        else:
+            heading = self.previous_heading
+
+        if not self.enabled:
+            return heading
+
+        noise = self.rng.normal(
+            loc=0.0,
+            scale=self.noise_std
+        )
+
+        measured_heading = heading + noise
+
+        return self.normalize_angle(measured_heading)
+
+    def normalize_angle(self, angle):
+        """
+        Normalize angle to [-pi, pi].
+        """
+
+        return (angle + np.pi) % (2 * np.pi) - np.pi

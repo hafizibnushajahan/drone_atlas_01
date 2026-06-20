@@ -1,0 +1,27 @@
+import numpy as np
+
+
+class PointRobot:
+    def __init__(self, mass=1.0, state=None):
+        self.mass = mass
+        self.state = np.array(
+            state if state is not None else [0.0, 0.0, 0.0, 0.0],
+            dtype=float
+        )
+
+    def step(self, force, dt, wind=np.array([0.0, 0.0])):
+        x, y, vx, vy = self.state
+
+        total_force = force + wind
+        fx, fy = total_force
+
+        ax = fx / self.mass
+        ay = fy / self.mass
+
+        vx += ax * dt
+        vy += ay * dt
+        x += vx * dt
+        y += vy * dt
+
+        self.state = np.array([x, y, vx, vy])
+        return self.state

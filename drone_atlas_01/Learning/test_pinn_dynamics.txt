@@ -1,0 +1,134 @@
+import os
+import sys
+import numpy as np
+import torch
+
+# Allow imports from Atlas root directory
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+ATLAS_ROOT = os.path.dirname(CURRENT_DIR)
+sys.path.append(ATLAS_ROOT)
+
+from Physics_world import PointRobot
+from Learning.PINN_Dynamics import PINNDynamicsModel
+
+
+def generate_test_data(
+    num_samples=1000,
+    dt=0.05,
+    mass=1.0,
+    max_force=6.0,
+    random_seed=123
+):
+    rng = np.random.default_rng(random_seed)
+
+    inputs = []
+    targets = []
+
+    for _ in range(num_samples):
+        state = np.array([
+            rng.uniform(-5.0, 15.0),
+            rng.uniform(-5.0, 15.0),
+            rng.uniform(-3.0, 3.0),
+            rng.uniform(-3.0, 3.0)
+        ])
+
+        force = np.array([
+            rng.uniform(-max_force, max_force),
+            rng.uniform(-max_force, max_force)
+        ])
+
+        robot = PointRobot(
+            mass=mass,
+            state=state.copy()
+        )
+
+        next_state = robot.step(
+            force=force,
+            dt=dt,
+            wind=np.array([0.0, 0.0])
+        )
+
+        input_vector = np.concatenate([state, force])
+
+        inputs.append(input_vector)
+        targets.append(next_state)
+
+    inputs = torch.tensor(np.array(inputs), dtype=torch.float32)
+    targets = torch.tensor(np.array(targets), dtype=torch.float32)
+
+    return inputs, targets
+
+
+def test_model():
+    dt = 0.05
+    mass = 1.0
+
+    model_path = os.path.join(
+        CURRENT_DIR,
+        "pinn_dynamics_model.pth"
+    )
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(
+            "Could not find trained model. Run train_pinn_dynamics.py first."
+        )
+
+    model = PINNDynamicsModel(
+        hidden_size=64
+    )
+
+    model.load_state_dict(
+        torch.load(model_path, map_location=torch.device("cpu"))
+    )
+
+    model.eval()
+
+    inputs, targets = generate_test_data(
+        num_samples=1000,
+        dt=dt,
+        mass=mass,
+        max_force=6.0,
+        random_seed=123
+    )
+
+    with torch.no_grad():
+        predictions = model(inputs)
+
+    errors = predictions - targets
+
+    mse = torch.mean(errors ** 2).item()
+    mae = torch.mean(torch.abs(errors)).item()
+
+    position_error = torch.linalg.norm(
+        predictions[:, :2] - targets[:, :2],
+        dim=1
+    )
+
+    velocity_error = torch.linalg.norm(
+        predictions[:, 2:] - targets[:, 2:],
+        dim=1
+    )
+
+    print("PINN Dynamics Test Results")
+    print("--------------------------")
+    print("Mean Squared Error:", mse)
+    print("Mean Absolute Error:", mae)
+    print("Average position error:", torch.mean(position_error).item())
+    print("Average velocity error:", torch.mean(velocity_error).item())
+    print("Max position error:", torch.max(position_error).item())
+    print("Max velocity error:", torch.max(velocity_error).item())
+
+    print()
+    print("Example prediction:")
+    print("Input [x, y, vx, vy, fx, fy]:")
+    print(inputs[0].numpy())
+
+    print("True next state:")
+    print(targets[0].numpy())
+
+    print("Predicted next state:")
+    print(predictions[0].numpy())
+
+
+if __name__ == "__main__":
+    test_model()

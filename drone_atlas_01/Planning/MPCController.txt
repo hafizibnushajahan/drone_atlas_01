@@ -1,0 +1,148 @@
+import numpy as np
+
+
+class MPCController:
+    """
+    Learning-Based Model Predictive Controller.
+
+    Uses the learned physics model to predict future trajectories
+    for many candidate forces, then chooses the force with lowest cost.
+
+    Cost includes:
+        - distance to target
+        - obstacle collision penalty
+        - control effort penalty
+        - speed penalty
+    """
+
+    def __init__(
+        self,
+        learned_physics,
+        max_force=6.0,
+        horizon=10,
+        num_candidates=40,
+        goal_weight=10.0,
+        obstacle_weight=1000.0,
+        effort_weight=0.05,
+        speed_weight=0.1,
+        random_seed=42
+    ):
+        self.learned_physics = learned_physics
+        self.max_force = max_force
+        self.horizon = horizon
+        self.num_candidates = num_candidates
+
+        self.goal_weight = goal_weight
+        self.obstacle_weight = obstacle_weight
+        self.effort_weight = effort_weight
+        self.speed_weight = speed_weight
+
+        self.rng = np.random.default_rng(random_seed)
+
+    def compute_force(self, state, goal, world):
+        """
+        Select the best force using learned-model rollout.
+
+        state:
+            [x, y, vx, vy] or [x, y, vx, vy, heading]
+
+        goal:
+            current waypoint or final goal [x, y]
+
+        world:
+            World object containing obstacles
+        """
+
+        state = np.asarray(state, dtype=float)
+        state_4d = state[:4]
+        goal = np.asarray(goal, dtype=float)
+
+        candidate_forces = self.sample_candidate_forces()
+
+        best_force = None
+        best_cost = np.inf
+
+        for force in candidate_forces:
+            rollout = self.learned_physics.rollout_constant_force(
+                initial_state=state_4d,
+                force=force,
+                horizon=self.horizon
+            )
+
+            cost = self.evaluate_rollout(
+                rollout=rollout,
+                force=force,
+                goal=goal,
+                world=world
+            )
+
+            if cost < best_cost:
+                best_cost = cost
+                best_force = force
+
+        return best_force
+
+    def sample_candidate_forces(self):
+        """
+        Generate candidate control forces.
+
+        Includes:
+            - zero force
+            - axis-aligned forces
+            - random forces
+        """
+
+        candidates = []
+
+        candidates.append(np.array([0.0, 0.0]))
+
+        candidates.extend([
+            np.array([self.max_force, 0.0]),
+            np.array([-self.max_force, 0.0]),
+            np.array([0.0, self.max_force]),
+            np.array([0.0, -self.max_force]),
+            np.array([self.max_force, self.max_force]) / np.sqrt(2),
+            np.array([self.max_force, -self.max_force]) / np.sqrt(2),
+            np.array([-self.max_force, self.max_force]) / np.sqrt(2),
+            np.array([-self.max_force, -self.max_force]) / np.sqrt(2),
+        ])
+
+        while len(candidates) < self.num_candidates:
+            angle = self.rng.uniform(0.0, 2.0 * np.pi)
+            magnitude = self.rng.uniform(0.0, self.max_force)
+
+            force = magnitude * np.array([
+                np.cos(angle),
+                np.sin(angle)
+            ])
+
+            candidates.append(force)
+
+        return candidates
+
+    def evaluate_rollout(self, rollout, force, goal, world):
+        """
+        Compute cost of a predicted trajectory.
+        """
+
+        final_state = rollout[-1]
+        final_position = final_state[:2]
+        final_velocity = final_state[2:]
+
+        distance_to_goal = np.linalg.norm(goal - final_position)
+        speed = np.linalg.norm(final_velocity)
+        effort = np.linalg.norm(force)
+
+        cost = 0.0
+
+        cost += self.goal_weight * distance_to_goal
+        cost += self.speed_weight * speed
+        cost += self.effort_weight * effort
+
+        for state in rollout:
+            position = state[:2]
+
+            if world.check_collision(position):
+                cost += self.obstacle_weight
+
+        return cost

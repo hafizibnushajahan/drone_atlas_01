@@ -1,0 +1,136 @@
+import numpy as np
+
+
+class APFController:
+    """
+    Artificial Potential Field Controller using LiDAR hit points.
+
+    Total force:
+
+        F_total = F_goal + F_damping + F_repulsion
+
+    This version uses actual LiDAR hit points instead of only
+    front/left/right/back obstacle sectors.
+    """
+
+    def __init__(
+        self,
+        kp=2.0,
+        kd=3.0,
+        repulsive_gain=8.0,
+        influence_distance=3.0,
+        max_force=6.0
+    ):
+        self.kp = kp
+        self.kd = kd
+        self.repulsive_gain = repulsive_gain
+        self.influence_distance = influence_distance
+        self.max_force = max_force
+
+    def compute_force(
+        self,
+        state,
+        goal,
+        lidar_distances,
+        lidar_hit_points
+    ):
+        """
+        state:
+            [x, y, vx, vy]
+
+        goal:
+            [goal_x, goal_y]
+
+        lidar_distances:
+            distance returned by each LiDAR ray
+
+        lidar_hit_points:
+            hit point returned by each LiDAR ray
+        """
+
+        x, y, vx, vy = state[:4]
+
+        position = np.array([x, y], dtype=float)
+        velocity = np.array([vx, vy], dtype=float)
+        goal = np.asarray(goal, dtype=float)
+
+        goal_force = self.compute_goal_force(position, goal)
+        damping_force = self.compute_damping_force(velocity)
+        repulsive_force = self.compute_repulsive_force(
+            position,
+            lidar_distances,
+            lidar_hit_points
+        )
+
+        total_force = goal_force + damping_force + repulsive_force
+        total_force = self.limit_force(total_force)
+
+        return total_force
+
+    def compute_goal_force(self, position, goal):
+        """
+        Attractive force pulling robot toward goal.
+        """
+
+        error = goal - position
+        return self.kp * error
+
+    def compute_damping_force(self, velocity):
+        """
+        Damping force to reduce oscillation.
+        """
+
+        return -self.kd * velocity
+
+    def compute_repulsive_force(
+        self,
+        position,
+        lidar_distances,
+        lidar_hit_points
+    ):
+        """
+        Repulsive force from nearby LiDAR hit points.
+
+        Only points closer than influence_distance create repulsion.
+        """
+
+        lidar_distances = np.asarray(lidar_distances, dtype=float)
+        lidar_hit_points = np.asarray(lidar_hit_points, dtype=float)
+
+        repulsive_force = np.array([0.0, 0.0])
+
+        for distance, hit_point in zip(lidar_distances, lidar_hit_points):
+
+            if distance >= self.influence_distance:
+                continue
+
+            if distance <= 1e-6:
+                continue
+
+            direction_away = position - hit_point
+            norm = np.linalg.norm(direction_away)
+
+            if norm <= 1e-6:
+                continue
+
+            direction_away = direction_away / norm
+
+            strength = self.repulsive_gain * (
+                (1.0 / distance) - (1.0 / self.influence_distance)
+            ) / (distance ** 2)
+
+            repulsive_force += strength * direction_away
+
+        return repulsive_force
+
+    def limit_force(self, force):
+        """
+        Clip force magnitude to max_force.
+        """
+
+        norm = np.linalg.norm(force)
+
+        if norm > self.max_force:
+            force = force / norm * self.max_force
+
+        return force
